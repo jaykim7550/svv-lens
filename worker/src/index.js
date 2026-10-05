@@ -11,10 +11,13 @@
  * access code against TEAM_TOKENS, and caches each company in KV for 14 days
  * so the team never pays twice for the same lookup.
  */
-import { lookup, cleanDomain } from "./lookup.js";
+import { lookup, cleanDomain, isGenericHost } from "./lookup.js";
 
 const CACHE_TTL_SECONDS = 14 * 24 * 60 * 60;
-const CACHE_VERSION = "v2";
+const CACHE_VERSION = "v3";
+// Fresh (uncached) lookups one person may run per day. Each costs one Apollo
+// credit, and automatic lookup makes it easy to run a lot of them.
+const DEFAULT_DAILY_CAP = 150;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -53,6 +56,17 @@ export default {
       const cached = await env.CACHE.get(key, "json");
       if (cached) return json({ ...cached, cached: true });
     }
+
+    if (isGenericHost(domain)) {
+      return json({ ok: false, skipped: true, error: `${domain} is a platform, not a company website. Open the company's own site and try again.` }, 422);
+    }
+    const cap = Number(env.DAILY_CAP) || DEFAULT_DAILY_CAP;
+    const countKey = `count:${user}:${new Date().toISOString().slice(0, 10)}`;
+    const used = Number(await env.CACHE.get(countKey)) || 0;
+    if (used >= cap) {
+      return json({ ok: false, error: `You have used today's ${cap} new lookups. Saved companies still open. The limit resets at midnight UTC.` }, 429);
+    }
+    ctx.waitUntil(env.CACHE.put(countKey, String(used + 1), { expirationTtl: 2 * 24 * 60 * 60 }));
 
     const title = (url.searchParams.get("title") || "").slice(0, 200);
     const run = async (onPartial) => {

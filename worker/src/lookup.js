@@ -18,10 +18,20 @@ const CH_API = "https://api.company-information.service.gov.uk";
 const MODEL = "google/gemini-2.5-flash";
 const TWO_LEVEL_TLDS = new Set(["co.uk", "org.uk", "ac.uk", "ltd.uk", "me.uk", "com.au", "co.nz", "co.in", "com.sg", "co.za", "com.br", "co.jp"]);
 // Hosts that are platforms, not a company's own site.
+// With automatic lookup on, these are skipped without spending anything.
 const GENERIC_HOSTS = new Set([
   "linkedin.com", "google.com", "google.co.uk", "crunchbase.com", "pitchbook.com", "twitter.com", "x.com",
   "github.com", "notion.so", "notion.site", "youtube.com", "medium.com", "substack.com", "facebook.com",
-  "instagram.com", "service.gov.uk", "wikipedia.org", "affinity.co", "apollo.io", "gmail.com", "bing.com",
+  "instagram.com", "service.gov.uk", "www.gov.uk", "gov.uk", "wikipedia.org", "affinity.co", "apollo.io", "gmail.com", "bing.com",
+  "duckduckgo.com", "outlook.com", "office.com", "live.com", "microsoft.com", "sharepoint.com", "slack.com", "zoom.us",
+  "clickup.com", "todoist.com", "discord.com", "whatsapp.com", "telegram.org", "chatgpt.com", "openai.com", "claude.ai",
+  "anthropic.com", "perplexity.ai", "granola.ai", "calendly.com", "docusign.com", "dropbox.com", "figma.com", "canva.com",
+  "apple.com", "icloud.com", "amazon.com", "amazon.co.uk", "netflix.com", "spotify.com", "reddit.com", "tiktok.com",
+  "bbc.co.uk", "bbc.com", "ft.com", "theguardian.com", "techcrunch.com", "sifted.eu", "bloomberg.com", "reuters.com",
+  "wsj.com", "nytimes.com", "tech.eu", "uktech.news", "dealroom.co", "tracxn.com", "harmonic.ai", "beauhurst.com",
+  "cloudflare.com", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "typeform.com", "airtable.com",
+  "hubspot.com", "salesforce.com", "stripe.com", "paypal.com", "wise.com", "monzo.com", "revolut.com", "ycombinator.com",
+  "producthunt.com", "eventbrite.com", "eventbrite.co.uk", "lu.ma", "luma.com", "meetup.com", "ebay.co.uk", "ebay.com",
 ]);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -299,7 +309,7 @@ Return JSON:
  "founders": [{"name": "", "title": "", "linkedin": "<linkedin.com/in URL copied exactly from a search result, or null>"}],
  "total_raised": "<total raised to date across all rounds as a source states it, with currency, or null>",
  "valuation": {"amount": "<latest valuation with currency, or null>", "date": "YYYY-MM", "sources": [3]},
- "rounds": [{"date": "YYYY-MM", "type": "pre-seed|seed|series A|series B|series C|series D|grant|angel|debt|other", "amount": "<amount with currency or null>", "valuation": "<post-money valuation at this round with currency, or null>", "lead": "<lead investor or null>", "investors": [""], "sources": ["A1", 3]}]}
+ "rounds": [{"date": "YYYY-MM", "type": "pre-seed|seed|series A|series B|series C|series D|IPO|grant|angel|debt|other", "amount": "<amount with currency or null>", "valuation": "<post-money valuation at this round with currency, or null>", "lead": "<lead investor or null>", "investors": [""], "sources": ["A1", 3]}]}
 Rules:
 - List EVERY round the company has raised, newest first, one entry per real round. Work back through the stages: if you list a Series B, look for the Series A, seed and pre-seed too.
 - Include earlier rounds that a source only mentions in passing (for example "following its $20M Series A in March"), even when no result is dedicated to that round. Use null for details the source does not give.
@@ -352,10 +362,11 @@ export function formatMoney(value, cur = "$") {
   return `${cur}${Math.round(value / 1e3)}K`;
 }
 
-const STAGE_ORDER = ["angel", "pre-seed", "seed", "series a", "series b", "series c", "series d", "series e", "series f"];
+const STAGE_ORDER = ["angel", "pre-seed", "seed", "series a", "series b", "series c", "series d", "series e", "series f", "ipo"];
 /** Normalised equity stage ("Series A"), or null for grants, debt and unlabelled rounds. */
 function stageOf(type) {
   const t = String(type || "").toLowerCase().replace(/[_\s]+/g, " ").replace("preseed", "pre-seed").replace("pre seed", "pre-seed").trim();
+  if (/\bipo\b|public offering|direct listing/.test(t)) return "IPO";
   const hit = STAGE_ORDER.find((s) => t === s || t.startsWith(`${s} `));
   if (!hit) return null;
   return hit.replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace("Pre-Seed", "Pre-seed");
@@ -370,6 +381,21 @@ function nameFromTitle(title, domain) {
     if (p.length <= 40 && n.length >= 3 && label && (label.includes(n) || n.includes(label))) return p;
   }
   return null;
+}
+
+/**
+ * Apollo sometimes files a domain under the wrong company (airbnb.co.uk came
+ * back as a one-person coaching firm). Its record is only trusted when its
+ * name agrees with the domain, the site's own name or the tab title.
+ */
+function apolloNameFits(apolloName, domain, others) {
+  const compact = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const a = compact(apolloName);
+  if (!a) return false;
+  const pool = [domain.split(".")[0], ...others].map(compact).filter((v) => v.length >= 3);
+  if (pool.some((v) => v.includes(a) || a.includes(v))) return true;
+  const words = String(apolloName).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !/^(limited|group|labs|technologies|technology|company|holdings)$/.test(w));
+  return words.some((w) => pool.some((v) => v.includes(w)));
 }
 
 // ── Orchestration ────────────────────────────────────────────────────────────
@@ -405,9 +431,10 @@ export async function lookup(rawDomain, env, { title, onPartial } = {}) {
   const firstSearch = runSearches(guess, domain, env);
   firstSearch.catch(() => {});
 
-  const [siteRaw, apollo] = await Promise.all([sitePromise, apolloPromise]);
+  const [siteRaw, apolloRaw] = await Promise.all([sitePromise, apolloPromise]);
   mark("basics");
   const site = siteRaw || { name: null, description: null, text: null, companyNumbers: [], linkedinCompany: null };
+  const apollo = apolloRaw && apolloNameFits(apolloRaw.name, domain, [site.name, ...String(title || "").split(/\s[|:·•–—-]\s|\s*\|\s*/)]) ? apolloRaw : null;
   const name = apollo?.name || nameFromTitle(site.name, domain) || nameFromTitle(title, domain) || site.name || guess;
   const location = apollo?.location || null;
   if (onPartial) {
@@ -483,7 +510,7 @@ export async function lookup(rawDomain, env, { title, onPartial } = {}) {
     const have = new Set(rounds.filter((r) => r.stage).map(stageIndex));
     const latest = Math.max(-1, ...have);
     const missing = STAGE_ORDER.map((_, i) => i)
-      .filter((i) => i >= STAGE_ORDER.indexOf("series a") && i < latest && !have.has(i));
+      .filter((i) => i >= STAGE_ORDER.indexOf("series a") && i < latest && i < Math.max(...[...have].filter((h) => h < STAGE_ORDER.indexOf("ipo")), -1) && !have.has(i));
     if (missing.length) {
       const label = (i) => STAGE_ORDER[i].replace("series", "Series").replace(/ ([a-z])$/, (m, c) => ` ${c.toUpperCase()}`);
       const known = new Set(results.map((r) => r.url));

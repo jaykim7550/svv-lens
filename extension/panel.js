@@ -5,6 +5,9 @@ const $ = (id) => document.getElementById(id);
 const memory = new Map(); // domain -> result, for this panel session
 let token = null;
 let shownDomain = null;
+let autoLookup = true;
+let autoTimer = null;
+let latestRun = 0; // a newer lookup makes an older one's late answer irrelevant
 
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
@@ -181,6 +184,8 @@ function render(r) {
 }
 
 async function runLookup(domain, { refresh = false } = {}) {
+  const run = ++latestRun;
+  clearTimeout(autoTimer);
   $("switch").hidden = true;
   if (!domain) {
     $("result").hidden = true;
@@ -216,11 +221,13 @@ async function runLookup(domain, { refresh = false } = {}) {
       buffer = lines.pop();
       for (const line of lines.filter((l) => l.trim())) {
         const msg = JSON.parse(line);
+        if (run !== latestRun) continue;
         if (msg.partial) renderPartial(msg.partial);
         else data = msg;
       }
       if (done) break;
     }
+    if (run !== latestRun) return;
     if (buffer.trim()) data = JSON.parse(buffer);
     if (!data) throw new Error("empty reply");
     if (!data.ok) {
@@ -233,6 +240,7 @@ async function runLookup(domain, { refresh = false } = {}) {
     setStatus("");
     render(data);
   } catch (err) {
+    if (run !== latestRun) return;
     setStatus(`Could not reach the lookup service (${err.message}). Check your connection and try again.`);
   }
 }
@@ -259,6 +267,14 @@ async function onTabChange() {
     runLookup(domain);
     return;
   }
+  if (autoLookup) {
+    // Wait a moment so tabs you are only passing through are not looked up.
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(async () => {
+      if ((await activeDomain()) === domain) runLookup(domain);
+    }, 1000);
+    return;
+  }
   $("switchDomain").textContent = domain;
   $("switch").hidden = false;
 }
@@ -273,14 +289,24 @@ $("saveToken").addEventListener("click", async () => {
   runLookup(await activeDomain());
 });
 $("token").addEventListener("keydown", (e) => { if (e.key === "Enter") $("saveToken").click(); });
-$("settings").addEventListener("click", () => showSetup());
+$("settings").addEventListener("click", () => {
+  if ($("setup").hidden) showSetup();
+  else if (token) { $("setup").hidden = true; setStatus(""); activeDomain().then((d) => runLookup(d)); }
+});
+$("auto").addEventListener("change", async () => {
+  autoLookup = $("auto").checked;
+  await chrome.storage.local.set({ auto: autoLookup });
+});
 $("refresh").addEventListener("click", () => shownDomain && runLookup(shownDomain, { refresh: true }));
 $("switchGo").addEventListener("click", async () => runLookup(await activeDomain()));
 chrome.tabs.onActivated.addListener(onTabChange);
 chrome.tabs.onUpdated.addListener((_id, change, tab) => { if (change.url && tab.active) onTabChange(); });
 
 (async () => {
-  token = (await chrome.storage.local.get("token")).token || null;
+  const saved = await chrome.storage.local.get(["token", "auto"]);
+  token = saved.token || null;
+  autoLookup = saved.auto !== false;
+  $("auto").checked = autoLookup;
   if (!token) {
     showSetup();
     return;
