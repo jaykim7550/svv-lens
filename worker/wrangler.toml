@@ -1,0 +1,20 @@
+name = "svv-company-lens"
+main = "src/index.js"
+compatibility_date = "2026-04-01"
+
+# Remembers each looked-up company for 14 days.
+# Create once with: npx wrangler kv namespace create CACHE
+# then paste the id it prints below.
+[[kv_namespaces]]
+binding = "CACHE"
+id = "REPLACE_WITH_KV_ID"
+
+[observability]
+enabled = true
+
+# Secrets are set via:
+#   npx wrangler secret put APOLLO_API_KEY
+#   npx wrangler secret put CH_API_KEY
+#   npx wrangler secret put SERPER_API_KEY
+#   npx wrangler secret put OPENROUTER_API_KEY
+#   npx wrangler secret put TEAM_TOKENS        # "jay:code1,barry:code2"
