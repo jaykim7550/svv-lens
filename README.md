@@ -7,12 +7,12 @@ extension.
 
 ## Install (2 minutes, once)
 
-1. Download this folder (green **Code** button, then **Download ZIP**, then unzip).
+1. On this page click the green **Code** button, then **Download ZIP**. Unzip it and put the folder somewhere it can stay (for example Documents). Do not delete it afterwards: Chrome runs the extension from that folder.
 2. In Chrome, open `chrome://extensions`.
 3. Switch on **Developer mode** (top right).
-4. Click **Load unpacked** and choose the `svv-lens` folder.
+4. Click **Load unpacked** and choose the unzipped folder (the one that contains `manifest.json`).
 5. Pin SVV Lens to the toolbar (puzzle icon, then the pin).
-6. Click the SVV Lens icon. Paste your personal access code when asked. Ask Jay for one.
+6. Open any company website and click the SVV Lens icon. Paste your personal access code when asked. Jay sends each person their own code. Do not share it.
 
 ## Use
 
@@ -31,4 +31,4 @@ extension.
 
 ## Update
 
-Download the folder again and replace the old one, then click the reload arrow on SVV Lens in `chrome://extensions`.
+When Jay says there is a new version: download the ZIP again, replace the contents of your folder with the new files, then click the reload arrow on SVV Lens in `chrome://extensions`. Your access code stays saved.
