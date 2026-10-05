@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SVV Lens</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header>
+    <div class="brand">SVV Lens</div>
+    <div class="header-actions">
+      <button id="refresh" class="ghost" title="Fetch fresh data for this company" hidden>Refresh</button>
+      <button id="settings" class="ghost" title="Access code">Settings</button>
+    </div>
+  </header>
+
+  <section id="setup" hidden>
+    <h2>Enter your access code</h2>
+    <p class="muted">Each SVV team member has a personal code. Ask Jay if you do not have one.</p>
+    <input id="token" type="password" placeholder="Access code" autocomplete="off">
+    <button id="saveToken" class="primary">Save</button>
+  </section>
+
+  <section id="switch" class="notice" hidden>
+    <span>You are now on <strong id="switchDomain"></strong></span>
+    <button id="switchGo" class="primary small">Look up</button>
+  </section>
+
+  <section id="status" class="muted" hidden></section>
+  <main id="result" hidden></main>
+
+  <script src="config.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>
