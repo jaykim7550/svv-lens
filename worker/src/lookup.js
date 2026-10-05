@@ -17,7 +17,9 @@
 const CH_API = "https://api.company-information.service.gov.uk";
 const MODEL = "google/gemini-2.5-flash";
 const TWO_LEVEL_TLDS = new Set(["co.uk", "org.uk", "ac.uk", "ltd.uk", "me.uk", "com.au", "co.nz", "co.in", "com.sg", "co.za", "com.br", "co.jp"]);
-// Hosts that are platforms, not a company's own site.
+// Everyday platforms people have open for work rather than to research.
+// Automatic lookups skip these to save credits. They are still real companies,
+// so a deliberate click (force) looks them up like any other.
 // With automatic lookup on, these are skipped without spending anything.
 const GENERIC_HOSTS = new Set([
   "linkedin.com", "google.com", "google.co.uk", "crunchbase.com", "pitchbook.com", "twitter.com", "x.com",
@@ -409,14 +411,15 @@ const sameName = (a, b) => String(a || "").toLowerCase().replace(/[^a-z0-9]/g, "
  * @param {object} [opts]
  * @param {string} [opts.title]      tab title, used to guess the name so searches start at once
  * @param {function} [opts.onPartial] called with the quick facts (name, summary, location) as soon as they are known
+ * @param {boolean} [opts.force]     look the domain up even if it is on the platform skip list
  */
-export async function lookup(rawDomain, env, { title, onPartial } = {}) {
+export async function lookup(rawDomain, env, { title, onPartial, force } = {}) {
   const t0 = Date.now();
   const timings = {};
   const mark = (k) => { timings[k] = Date.now() - t0; };
   const domain = cleanDomain(rawDomain);
   if (!domain) return { ok: false, error: "That does not look like a website address." };
-  if (isGenericHost(domain)) return { ok: false, error: `${domain} is a platform, not a company website. Open the company's own site and try again.` };
+  if (isGenericHost(domain) && !force) return { ok: false, skipped: true, error: `${domain} was not looked up automatically.` };
 
   const warnings = [];
   const leg = (label, p) => p.catch((e) => { warnings.push(`${label} unavailable (${e.message})`); return null; });

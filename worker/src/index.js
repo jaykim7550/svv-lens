@@ -1,7 +1,7 @@
 /**
  * SVV Lens Worker: the private lookup service behind the Chrome side panel.
  *
- *   GET /lookup?domain=example.com[&refresh=1][&title=<tab title>][&stream=1]
+ *   GET /lookup?domain=example.com[&refresh=1][&force=1][&title=<tab title>][&stream=1]
  *   Authorization: Bearer <personal access code>
  *
  * With stream=1 the reply is newline-delimited JSON: first {"partial": {...}}
@@ -57,8 +57,9 @@ export default {
       if (cached) return json({ ...cached, cached: true });
     }
 
-    if (isGenericHost(domain)) {
-      return json({ ok: false, skipped: true, error: `${domain} is a platform, not a company website. Open the company's own site and try again.` }, 422);
+    const force = Boolean(url.searchParams.get("force"));
+    if (isGenericHost(domain) && !force) {
+      return json({ ok: false, skipped: true, domain, error: `${domain} was not looked up automatically.` }, 422);
     }
     const cap = Number(env.DAILY_CAP) || DEFAULT_DAILY_CAP;
     const countKey = `count:${user}:${new Date().toISOString().slice(0, 10)}`;
@@ -70,7 +71,7 @@ export default {
 
     const title = (url.searchParams.get("title") || "").slice(0, 200);
     const run = async (onPartial) => {
-      const result = await lookup(domain, env, { title, onPartial });
+      const result = await lookup(domain, env, { title, onPartial, force });
       console.log(JSON.stringify({ user, domain, ok: result.ok, warnings: result.warnings?.length || 0, ms: result.timings?.total }));
       // A lookup where sources were down is not worth remembering for 14 days.
       if (result.ok && !result.warnings.length) {
