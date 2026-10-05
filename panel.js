@@ -29,8 +29,10 @@ function domainOf(url) {
   }
 }
 
+let activeTitle = "";
 async function activeDomain() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  activeTitle = tab?.title || "";
   return tab?.url ? domainOf(tab.url) : null;
 }
 
@@ -51,6 +53,28 @@ function formatDate(iso) {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
+// Quick facts arrive about half a second in, well before the funding analysis.
+function renderPartial(p) {
+  const root = $("result");
+  root.replaceChildren(el("div", { class: "card" },
+    el("h1", { text: p.name }),
+    el("p", { class: "muted small-text" }, link(p.domain, `https://${p.domain}`),
+      p.linkedinCompany ? " · " : null, p.linkedinCompany ? link("LinkedIn", p.linkedinCompany) : null),
+    p.summary ? el("p", { text: p.summary }) : null,
+    p.location ? el("p", { class: "muted small-text", text: p.location }) : null,
+  ));
+  if (p.rounds?.length) {
+    root.append(el("div", { class: "card" }, el("h3", { text: "Funding (first look, from Apollo)" }),
+      el("div", { class: "ladder" }, [...p.rounds].reverse().map((x) => el("div", { class: "step" },
+        el("div", { class: "step-stage", text: x.stage || x.type || "Round" }),
+        el("div", { class: "step-amount", text: x.amount || "Undisclosed" }),
+        el("div", { class: "muted small-text", text: formatMonth(x.date) }))))));
+  }
+  root.append(el("div", { class: "card muted", text: "Checking the web for every round, lead investors, valuation, founders and Companies House..." }));
+  root.hidden = false;
+  setStatus("");
+}
+
 function render(r) {
   const root = $("result");
   root.replaceChildren();
@@ -68,16 +92,34 @@ function render(r) {
 
   for (const w of r.warnings || []) root.append(el("div", { class: "warning", text: `Partial result: ${w}.` }));
 
-  // Funding
+  // Funding: stage reached first, then the ladder of rounds, then the money.
   const f = r.funding;
   const badge = f.hasRaised === true ? el("span", { class: "badge yes", text: "Has raised" })
     : f.hasRaised === false ? el("span", { class: "badge no", text: "No funding found" })
     : el("span", { class: "badge unknown", text: "Funding unknown" });
   const funding = el("div", { class: "card" },
     el("h3", { text: "Funding" }),
-    el("div", { class: "headline" }, f.total ? el("span", { class: "total", text: f.total }) : null, badge),
-    el("p", { class: "muted small-text", text: f.total ? `Total raised to date (${f.totalSource}). ${f.basis}` : f.basis }),
+    el("div", { class: "headline" }, f.stage ? el("span", { class: "total", text: f.stage }) : null, badge),
   );
+  const ladder = [...f.rounds].reverse().filter((x) => x.stage || x.amount);
+  if (ladder.length > 1) {
+    funding.append(el("div", { class: "ladder" }, ladder.map((x) => el("div", { class: "step" },
+      el("div", { class: "step-stage", text: x.stage || (x.type ? x.type.replace(/\b[a-z]/, (c) => c.toUpperCase()) : "Round") }),
+      el("div", { class: "step-amount", text: x.amount || "Undisclosed" }),
+      el("div", { class: "muted small-text", text: formatMonth(x.date) })))));
+  }
+  const money = el("dl", { class: "facts" });
+  if (f.total) money.append(el("dt", { text: "Total raised" }), el("dd", {}, f.total, el("span", { class: "muted", text: ` (${f.totalSource})` })));
+  if (f.valuation) {
+    const v = f.valuation;
+    const src = v.sources?.find((x) => x.url);
+    money.append(el("dt", { text: "Valuation" }), el("dd", {}, v.amount,
+      el("span", { class: "muted", text: v.date ? ` as of ${formatMonth(v.date)}` : "" }),
+      src ? " · " : null, src ? link(src.label, src.url) : null));
+  }
+  if (money.children.length) funding.append(money);
+  if (!f.rounds.length || !f.stage) funding.append(el("p", { class: "muted small-text", text: f.basis }));
+  if (f.rounds.length) funding.append(el("h3", { class: "sub", text: "Rounds" }));
   for (const round of f.rounds) {
     const others = round.investors.filter((i) => i !== round.lead);
     const sources = el("div", { class: "sources" }, "Source: ");
@@ -87,8 +129,9 @@ function render(r) {
     });
     funding.append(el("div", { class: "round" },
       el("div", { class: "round-top" },
-        el("span", {}, el("span", { class: "type", text: round.type || "Round" }), ` · ${formatMonth(round.date)}`),
+        el("span", {}, el("span", { class: "type", text: round.stage || round.type || "Round" }), ` · ${formatMonth(round.date)}`),
         el("span", { class: "amount", text: round.amount || "Undisclosed" })),
+      round.valuation ? el("div", {}, el("span", { class: "muted", text: "Valuation " }), round.valuation) : null,
       round.lead ? el("div", {}, el("span", { class: "muted", text: "Led by " }), round.lead) : null,
       others.length ? el("div", {}, el("span", { class: "muted", text: round.lead ? "With " : "Investors: " }), others.join(", ")) : null,
       sources,
@@ -152,18 +195,36 @@ async function runLookup(domain, { refresh = false } = {}) {
   }
   $("result").hidden = true;
   $("refresh").hidden = true;
-  setStatus(`Looking up ${domain}. A new company takes about 5 seconds.`);
+  setStatus(`Looking up ${domain}...`);
   try {
-    const res = await fetch(`${API_BASE}/lookup?domain=${encodeURIComponent(domain)}${refresh ? "&refresh=1" : ""}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
+    const query = `domain=${encodeURIComponent(domain)}&title=${encodeURIComponent(activeTitle)}&stream=1${refresh ? "&refresh=1" : ""}`;
+    const res = await fetch(`${API_BASE}/lookup?${query}`, { headers: { Authorization: `Bearer ${token}` } });
     if (res.status === 401) {
       setStatus("");
       showSetup("That access code was not recognised. Enter it again.");
       return;
     }
+    // The reply is one JSON object per line: quick facts first, then the full result.
+    let data = null;
+    let buffer = "";
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines.filter((l) => l.trim())) {
+        const msg = JSON.parse(line);
+        if (msg.partial) renderPartial(msg.partial);
+        else data = msg;
+      }
+      if (done) break;
+    }
+    if (buffer.trim()) data = JSON.parse(buffer);
+    if (!data) throw new Error("empty reply");
     if (!data.ok) {
+      $("result").hidden = true;
       setStatus(data.error || "The lookup failed. Try again in a moment.");
       return;
     }
