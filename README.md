@@ -18,7 +18,7 @@ extension.
 
 - Open a company's own website and click the SVV Lens icon. The panel opens on the right.
 - A company nobody has looked up before takes about 5 seconds. After that it is instant for the whole team for 14 days.
-- While the panel is open it looks up each new company website you move to. Gmail, LinkedIn, news sites and similar are skipped. Turn this off in **Settings** to get a **Look up** button instead.
+- While the panel is open it looks up each new company website you move to. Everyday sites such as Gmail, LinkedIn and GitHub are skipped to save lookups, with a **Look up anyway** button if you do want that company. Turn this off in **Settings** to get a **Look up** button instead.
 - Lookups run on SVV's shared accounts, with a limit of 150 new companies per person per day.
 - **Refresh** fetches fresh data for the company on screen.
 
@@ -27,7 +27,7 @@ extension.
 - Every funding round shows its source links. Click one before relying on a figure.
 - "Share issues" are share allotments filed at Companies House. Share issues with no announced round usually mean a quiet raise.
 - Companies House details only show when the match is confirmed (company number on the website, or a director matching a founder). Otherwise it is shown as a possible match.
-- It works on company websites, not on LinkedIn or Crunchbase pages.
+- It looks up the website you are on. On a LinkedIn or Crunchbase page that means LinkedIn or Crunchbase itself, not the company whose profile you are viewing.
 
 ## Update
 

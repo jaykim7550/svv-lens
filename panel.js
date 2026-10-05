@@ -183,7 +183,9 @@ function render(r) {
   }));
 }
 
-async function runLookup(domain, { refresh = false } = {}) {
+// force = the person clicked, so look it up even if it is an everyday platform
+// (LinkedIn, GitHub, Airtable) that automatic lookups skip to save credits.
+async function runLookup(domain, { refresh = false, force = false } = {}) {
   const run = ++latestRun;
   clearTimeout(autoTimer);
   $("switch").hidden = true;
@@ -202,7 +204,7 @@ async function runLookup(domain, { refresh = false } = {}) {
   $("refresh").hidden = true;
   setStatus(`Looking up ${domain}...`);
   try {
-    const query = `domain=${encodeURIComponent(domain)}&title=${encodeURIComponent(activeTitle)}&stream=1${refresh ? "&refresh=1" : ""}`;
+    const query = `domain=${encodeURIComponent(domain)}&title=${encodeURIComponent(activeTitle)}&stream=1${refresh ? "&refresh=1" : ""}${force ? "&force=1" : ""}`;
     const res = await fetch(`${API_BASE}/lookup?${query}`, { headers: { Authorization: `Bearer ${token}` } });
     if (res.status === 401) {
       setStatus("");
@@ -230,6 +232,17 @@ async function runLookup(domain, { refresh = false } = {}) {
     if (run !== latestRun) return;
     if (buffer.trim()) data = JSON.parse(buffer);
     if (!data) throw new Error("empty reply");
+    if (!data.ok && data.skipped) {
+      $("result").hidden = true;
+      $("refresh").hidden = true;
+      setStatus("");
+      shownDomain = null;
+      $("switchLabel").textContent = "Everyday site, skipped to save lookups: ";
+      $("switchDomain").textContent = domain;
+      $("switchGo").textContent = "Look up anyway";
+      $("switch").hidden = false;
+      return;
+    }
     if (!data.ok) {
       $("result").hidden = true;
       setStatus(data.error || "The lookup failed. Try again in a moment.");
@@ -275,7 +288,9 @@ async function onTabChange() {
     }, 1000);
     return;
   }
+  $("switchLabel").textContent = "You are now on ";
   $("switchDomain").textContent = domain;
+  $("switchGo").textContent = "Look up";
   $("switch").hidden = false;
 }
 
@@ -297,8 +312,8 @@ $("auto").addEventListener("change", async () => {
   autoLookup = $("auto").checked;
   await chrome.storage.local.set({ auto: autoLookup });
 });
-$("refresh").addEventListener("click", () => shownDomain && runLookup(shownDomain, { refresh: true }));
-$("switchGo").addEventListener("click", async () => runLookup(await activeDomain()));
+$("refresh").addEventListener("click", () => shownDomain && runLookup(shownDomain, { refresh: true, force: true }));
+$("switchGo").addEventListener("click", async () => runLookup(await activeDomain(), { force: true }));
 chrome.tabs.onActivated.addListener(onTabChange);
 chrome.tabs.onUpdated.addListener((_id, change, tab) => { if (change.url && tab.active) onTabChange(); });
 
