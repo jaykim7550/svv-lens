@@ -18,7 +18,8 @@ extension.
 
 - Open a company's own website and click the SVV Lens icon. The panel opens on the right.
 - A company nobody has looked up before takes about 5 seconds. After that it is instant for the whole team for 14 days.
-- When you move to another site the panel offers a **Look up** button. It never looks anything up without a click.
+- While the panel is open it looks up each new company website you move to. Gmail, LinkedIn, news sites and similar are skipped. Turn this off in **Settings** to get a **Look up** button instead.
+- Lookups run on SVV's shared accounts, with a limit of 150 new companies per person per day.
 - **Refresh** fetches fresh data for the company on screen.
 
 ## Reading the result
