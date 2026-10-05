@@ -108,7 +108,7 @@ async function readSite(domain) {
       .filter((h) => /privacy|terms|legal|imprint|contact/i.test(h))
       .map((h) => { try { return new URL(h, `https://${domain}`).href; } catch { return null; } })
       .filter((u) => u && cleanDomain(u) === domain);
-    const pages = await Promise.all([...new Set(links)].slice(0, 3).map((u) => fetchPage(u).catch(() => null)));
+    const pages = await Promise.all([...new Set(links)].slice(0, 2).map((u) => fetchPage(u).catch(() => null)));
     for (const p of pages) {
       if (!p) continue;
       for (const n of findCompanyNumbers(stripTags(p))) if (!out.companyNumbers.includes(n)) out.companyNumbers.push(n);
@@ -229,15 +229,45 @@ async function serper(q, env) {
   const res = await fetchT("https://google.serper.dev/search", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-API-KEY": env.SERPER_API_KEY },
-    body: JSON.stringify({ q, num: 8, gl: "uk" }),
+    body: JSON.stringify({ q, num: 10, gl: "uk" }),
   });
   if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
   return ((await res.json()).organic || []).map((r) => ({ title: r.title || "", url: r.link || "", snippet: r.snippet || "", date: r.date || null }));
 }
 
+// Three funding angles plus one people search, fired at once. The stage and
+// "to date" query exists because launch-day coverage of the latest round
+// crowds earlier rounds out of a single search (Instinct: Series A missed).
+// Four, not more: with the website and Apollo fetches that makes six, the most
+// connections a Cloudflare Worker may hold open at once. Serper's batch
+// endpoint is no way round that, it runs the queries one after another (4-10s).
+const searchQueries = (name, domain) => [
+  `"${name}" ${domain} funding round raised investors`,
+  `"${name}" raises OR raised OR secures seed OR "pre-seed" OR investment`,
+  `"${name}" "Series A" OR "seed round" OR "pre-seed" OR valuation total funding to date`,
+  `site:linkedin.com/in "${name}" founder OR "co-founder" OR CEO`,
+];
+
+// Serper answers in 1 to 5 seconds per query with a long tail, so the lookup
+// moves on at the deadline with whatever has arrived instead of waiting for
+// the slowest query.
+const SEARCH_DEADLINE_MS = 2600;
+async function runSearches(name, domain, env) {
+  const sets = [];
+  let lastError = null;
+  const calls = searchQueries(name, domain).map((q, i) =>
+    serper(q, env).then((r) => { sets[i] = r; }, (e) => { lastError = e; }));
+  await Promise.race([Promise.all(calls), sleep(SEARCH_DEADLINE_MS)]);
+  if (!sets.some(Boolean)) await Promise.race(calls); // nothing yet: wait for the first answer
+  const seen = new Set();
+  const results = sets.filter(Boolean).flat().filter((r) => r.url && !seen.has(r.url) && seen.add(r.url));
+  if (!results.length && lastError) throw lastError;
+  return results;
+}
+
 const SYSTEM = `You are a venture funding researcher building a factual snapshot of ONE company for an investor.
 Use ONLY the facts and numbered search results provided. Never guess, never use outside knowledge.
-Many companies share similar names. Discard any search result that is about a different company: check it against the website domain, what the company does, its location and its incorporation date. A funding round dated before the company existed, or for a company in a different business, is a different company.
+Many companies share similar names. Discard any search result that is about a different company: check it against the website domain, what the company does, its location, its incorporation date and its directors. A round for a company in a different business or country, with different founders, or dated before this company existed, belongs to a different company.
 Reply with a single JSON object and nothing else.`;
 
 function buildPrompt({ domain, name, site, apollo, chRecord, chDetail, results }) {
@@ -247,6 +277,7 @@ function buildPrompt({ domain, name, site, apollo, chRecord, chDetail, results }
     site.description || apollo?.description ? `What it does: ${site.description || apollo.description}` : null,
     site.text ? `Homepage text: ${site.text.slice(0, 600)}` : null,
     apollo?.location ? `Location (Apollo): ${apollo.location}` : null,
+    apollo?.foundedYear ? `Founded (Apollo): ${apollo.foundedYear}` : null,
     chRecord ? `Companies House (${chRecord.confidence} match): ${chRecord.profile.company_name}, incorporated ${chRecord.profile.date_of_creation}` : null,
     chDetail?.directors?.length ? `Current directors (Companies House): ${chDetail.directors.map((d) => d.name).join(", ")}` : null,
   ].filter(Boolean).join("\n");
@@ -256,23 +287,27 @@ function buildPrompt({ domain, name, site, apollo, chRecord, chDetail, results }
   return `COMPANY FACTS
 ${facts}
 
-APOLLO FUNDING RECORDS (keyed to this exact website, trusted)
+APOLLO FUNDING RECORDS (keyed to this exact website, trusted, but often missing early rounds)
 ${apolloEvents || "none"}
 
 SEARCH RESULTS
 ${web || "none"}
 
 Return JSON:
-{"summary": "<one plain sentence on what the company does>",
+{"other_companies_with_this_name": ["<each DIFFERENT company in the search results that shares the name: what it does and where, so its rounds and people can be excluded>"],
+ "summary": "<one plain sentence on what the company does>",
  "founders": [{"name": "", "title": "", "linkedin": "<linkedin.com/in URL copied exactly from a search result, or null>"}],
- "has_raised": true|false|null,
- "total_raised": "<amount with currency, or null>",
- "rounds": [{"date": "YYYY-MM", "type": "pre-seed|seed|series A|grant|angel|debt|other", "amount": "<amount with currency or null>", "lead": "<lead investor or null>", "investors": [""], "sources": ["A1", 3]}]}
+ "total_raised": "<total raised to date across all rounds as a source states it, with currency, or null>",
+ "valuation": {"amount": "<latest valuation with currency, or null>", "date": "YYYY-MM", "sources": [3]},
+ "rounds": [{"date": "YYYY-MM", "type": "pre-seed|seed|series A|series B|series C|series D|grant|angel|debt|other", "amount": "<amount with currency or null>", "valuation": "<post-money valuation at this round with currency, or null>", "lead": "<lead investor or null>", "investors": [""], "sources": ["A1", 3]}]}
 Rules:
-- One entry per real round, newest first. If Apollo and a search result describe the same round, merge them and list both sources.
+- List EVERY round the company has raised, newest first, one entry per real round. Work back through the stages: if you list a Series B, look for the Series A, seed and pre-seed too.
+- Include earlier rounds that a source only mentions in passing (for example "following its $20M Series A in March"), even when no result is dedicated to that round. Use null for details the source does not give.
+- If Apollo and a search result describe the same round, merge them and list both sources.
 - Every round needs at least one source. "lead" only when a source says who led.
-- Founders: people a source describes as founder, co-founder or CEO of THIS company. Directors from Companies House count as likely founders only if a search result supports it.
-- has_raised is null when there is no evidence either way.`;
+- Valuations only when a news source explicitly reports one for a round (for example "at a $10B valuation"). Ignore estimated or modelled valuations from database, comparison or data-aggregator sites.
+- Founders: people a source describes as founder, co-founder or CEO of THIS company. Never people from the other companies you listed.
+- At most 6 investors per round, lead first.`;
 }
 
 async function askModel(prompt, env) {
@@ -285,8 +320,9 @@ async function askModel(prompt, env) {
       "X-Title": "SVV Lens",
     },
     body: JSON.stringify({
-      model: MODEL, max_tokens: 2000, temperature: 0,
+      model: env.LENS_MODEL || MODEL, max_tokens: 2500, temperature: 0,
       response_format: { type: "json_object" },
+      provider: { sort: "throughput" },
       messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }],
     }),
   }, 30000);
@@ -297,12 +333,61 @@ async function askModel(prompt, env) {
   return JSON.parse(m[0]);
 }
 
+// ── Money and stages ─────────────────────────────────────────────────────────
+
+/** "$2.5 million" / "£357,500" / "$1B" -> { cur: "$", value: 2500000 }. */
+export function parseMoney(text) {
+  const m = String(text || "").replace(/,/g, "").match(/([$£€])\s*([\d.]+)\s*(billion|bn|b|million|mn|m|thousand|k)?/i);
+  if (!m) return null;
+  const unit = (m[3] || "").toLowerCase();
+  const mult = /^b/.test(unit) ? 1e9 : /^m/.test(unit) ? 1e6 : /^(k|t)/.test(unit) ? 1e3 : 1;
+  const value = parseFloat(m[2]) * mult;
+  return Number.isFinite(value) && value > 0 ? { cur: m[1], value } : null;
+}
+
+export function formatMoney(value, cur = "$") {
+  const trim = (n, dp) => n.toFixed(dp).replace(/\.?0+$/, "");
+  if (value >= 1e9) return `${cur}${trim(value / 1e9, 2)}B`;
+  if (value >= 1e6) return `${cur}${trim(value / 1e6, value >= 1e7 ? 0 : 1)}M`;
+  return `${cur}${Math.round(value / 1e3)}K`;
+}
+
+const STAGE_ORDER = ["angel", "pre-seed", "seed", "series a", "series b", "series c", "series d", "series e", "series f"];
+/** Normalised equity stage ("Series A"), or null for grants, debt and unlabelled rounds. */
+function stageOf(type) {
+  const t = String(type || "").toLowerCase().replace(/[_\s]+/g, " ").replace("preseed", "pre-seed").replace("pre seed", "pre-seed").trim();
+  const hit = STAGE_ORDER.find((s) => t === s || t.startsWith(`${s} `));
+  if (!hit) return null;
+  return hit.replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace("Pre-Seed", "Pre-seed");
+}
+
+/** First part of the tab title that looks like the company name for this domain. */
+function nameFromTitle(title, domain) {
+  const label = norm(domain.split(".")[0]);
+  for (const part of String(title || "").split(/\s[|:·•–—-]\s|\s*\|\s*/)) {
+    const p = part.trim();
+    const n = p.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (p.length <= 40 && n.length >= 3 && label && (label.includes(n) || n.includes(label))) return p;
+  }
+  return null;
+}
+
 // ── Orchestration ────────────────────────────────────────────────────────────
 
-const formatUsd = (n) => n >= 1e6 ? `$${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "")}M` : `$${Math.round(n / 1e3)}K`;
 const surname = (name) => norm(String(name || "").trim().split(/\s+/).pop());
+const sameName = (a, b) => String(a || "").toLowerCase().replace(/[^a-z0-9]/g, "") === String(b || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-export async function lookup(rawDomain, env) {
+/**
+ * @param {string} rawDomain
+ * @param {object} env        API keys
+ * @param {object} [opts]
+ * @param {string} [opts.title]      tab title, used to guess the name so searches start at once
+ * @param {function} [opts.onPartial] called with the quick facts (name, summary, location) as soon as they are known
+ */
+export async function lookup(rawDomain, env, { title, onPartial } = {}) {
+  const t0 = Date.now();
+  const timings = {};
+  const mark = (k) => { timings[k] = Date.now() - t0; };
   const domain = cleanDomain(rawDomain);
   if (!domain) return { ok: false, error: "That does not look like a website address." };
   if (isGenericHost(domain)) return { ok: false, error: `${domain} is a platform, not a company website. Open the company's own site and try again.` };
@@ -310,31 +395,53 @@ export async function lookup(rawDomain, env) {
   const warnings = [];
   const leg = (label, p) => p.catch((e) => { warnings.push(`${label} unavailable (${e.message})`); return null; });
 
-  const [siteRaw, apollo] = await Promise.all([
-    leg("Website", readSite(domain)),
-    leg("Apollo", apolloOrg(domain, env)),
-  ]);
+  // Everything that does not depend on another answer starts at time zero.
+  // Searches use a guessed name (tab title or domain) and are only re-run if
+  // Apollo or the site turn out to call the company something else.
+  const label = domain.split(".")[0];
+  const guess = nameFromTitle(title, domain) || label.charAt(0).toUpperCase() + label.slice(1);
+  const sitePromise = leg("Website", readSite(domain));
+  const apolloPromise = leg("Apollo", apolloOrg(domain, env));
+  const firstSearch = runSearches(guess, domain, env);
+  firstSearch.catch(() => {});
+
+  const [siteRaw, apollo] = await Promise.all([sitePromise, apolloPromise]);
+  mark("basics");
   const site = siteRaw || { name: null, description: null, text: null, companyNumbers: [], linkedinCompany: null };
-  const name = apollo?.name || site.name || domain.split(".")[0];
+  const name = apollo?.name || nameFromTitle(site.name, domain) || nameFromTitle(title, domain) || site.name || guess;
+  const location = apollo?.location || null;
+  if (onPartial) {
+    await onPartial({
+      domain, name, location,
+      summary: site.description || apollo?.description || null,
+      linkedinCompany: apollo?.linkedin || site.linkedinCompany || null,
+      // Apollo's rounds are on hand already, so the panel can show them while the web check runs.
+      rounds: (apollo?.events || []).map((e) => ({ date: e.date, stage: stageOf(e.type), type: e.type, amount: e.amount })),
+    });
+  }
 
-  const [chRecord, fundingA, fundingB, people] = await Promise.all([
-    leg("Companies House", resolveCompaniesHouse({ site, apollo, domain }, env)),
-    leg("Search", serper(`"${name}" ${domain} funding round raised investors`, env)),
-    leg("Search", serper(`"${name}" raises OR raised OR secures seed OR "pre-seed" OR investment`, env)),
-    leg("Search", serper(`site:linkedin.com/in "${name}" founder OR "co-founder" OR CEO`, env)),
-  ]);
-  const chDetail = chRecord
-    ? await leg("Companies House", companiesHouseDetail(chRecord.profile.company_number, chRecord.profile.date_of_creation, env))
-    : null;
+  // Companies House runs alongside the searches.
+  const chPromise = (async () => {
+    const record = await leg("Companies House", resolveCompaniesHouse({ site, apollo, domain }, env));
+    const detail = record
+      ? await leg("Companies House", companiesHouseDetail(record.profile.company_number, record.profile.date_of_creation, env))
+      : null;
+    mark("companiesHouse");
+    return { record, detail };
+  })();
 
-  const seen = new Set();
-  const results = [...(fundingA || []), ...(fundingB || []), ...(people || [])]
-    .filter((r) => r.url && !seen.has(r.url) && seen.add(r.url));
+  const results = (await leg("Search", sameName(name, guess) ? firstSearch : runSearches(name, domain, env))) || [];
+  mark("search");
 
+  // Companies House is back long before the searches, so waiting for it here
+  // costs nothing, and its name, date and directors are what stop the model
+  // adopting a same-name company's rounds (the coefficient.ai collision).
+  const { record: chRecord, detail: chDetail } = await chPromise;
   let ai = null;
   if (env.OPENROUTER_API_KEY && (results.length || apollo?.events?.length)) {
     ai = await leg("Funding analysis", askModel(buildPrompt({ domain, name, site, apollo, chRecord, chDetail, results }), env));
   }
+  mark("model");
 
   // Rounds: the model's merged list, each tied back to real source links. If
   // the model leg failed, fall back to Apollo's records as they are.
@@ -353,39 +460,109 @@ export async function lookup(rawDomain, env) {
   // Three links per round is enough to verify it: one per site, social posts last.
   const topSources = (list) => {
     const byLabel = new Map();
-    for (const src of list) if (!byLabel.has(src.label)) byLabel.set(src.label, src);
+    for (const src of list || []) if (!byLabel.has(src.label)) byLabel.set(src.label, src);
     const social = (src) => /linkedin\.com|instagram\.com|x\.com|twitter\.com|facebook\.com/.test(src.label) ? 1 : 0;
     return [...byLabel.values()].sort((a, b) => social(a) - social(b)).slice(0, 3);
   };
+  const cited = (list) => topSources((Array.isArray(list) ? list : []).map(sourceOf).filter(Boolean));
+  const fromModel = (list) => (Array.isArray(list) ? list : []).map((r) => ({
+    date: r.date || null, type: r.type || null, stage: stageOf(r.type), amount: r.amount || null,
+    valuation: r.valuation || null, lead: r.lead || null,
+    investors: (r.investors || []).filter(Boolean),
+    sources: cited(r.sources),
+  })).filter((r) => r.sources.length);
   let rounds;
-  if (ai?.rounds) {
-    rounds = ai.rounds.map((r) => ({
-      date: r.date || null, type: r.type || null, amount: r.amount || null, lead: r.lead || null,
-      investors: (r.investors || []).filter(Boolean),
-      sources: topSources((r.sources || []).map(sourceOf).filter(Boolean)),
-    })).filter((r) => r.sources.length);
+  if (Array.isArray(ai?.rounds)) {
+    rounds = fromModel(ai.rounds);
+
+    // Gap check. News about a big late round buries the early ones, so when a
+    // lettered round is missing below the latest stage (a Series C with no
+    // Series A on the list), one targeted search goes looking for it. Costs
+    // about 3 seconds and only fires for Series B and later companies.
+    const stageIndex = (r) => STAGE_ORDER.indexOf(String(r.stage || "").toLowerCase());
+    const have = new Set(rounds.filter((r) => r.stage).map(stageIndex));
+    const latest = Math.max(-1, ...have);
+    const missing = STAGE_ORDER.map((_, i) => i)
+      .filter((i) => i >= STAGE_ORDER.indexOf("series a") && i < latest && !have.has(i));
+    if (missing.length) {
+      const label = (i) => STAGE_ORDER[i].replace("series", "Series").replace(/ ([a-z])$/, (m, c) => ` ${c.toUpperCase()}`);
+      const known = new Set(results.map((r) => r.url));
+      const extra = (await leg("Search", Promise.all(missing.slice(0, 2).map((i) =>
+        serper(`"${name}" "${label(i)}" funding round raised led by`, env)))) || [])
+        .flat().filter((r) => r.url && !known.has(r.url) && known.add(r.url));
+      if (extra.length) {
+        const offset = results.length;
+        results.push(...extra);
+        const gapPrompt = `COMPANY FACTS
+Website: ${domain}
+Name: ${name}
+What it does: ${ai.summary || site.description || apollo?.description || "unknown"}
+Location: ${location || "unknown"}
+
+ROUNDS ALREADY KNOWN
+${rounds.map((r) => `${r.date || "?"} ${r.type} ${r.amount || "undisclosed"}`).join("\n")}
+
+SEARCH RESULTS
+${extra.map((r, i) => `[${offset + i + 1}] ${r.title} (${r.url})${r.date ? ` ${r.date}` : ""}\n${r.snippet}`).join("\n\n")}
+
+Find funding rounds this company raised that are not in the known list, in particular its ${missing.map(label).join(" and ")}.
+Return JSON: {"rounds": [{"date": "YYYY-MM", "type": "pre-seed|seed|series A|series B|other", "amount": "<amount with currency or null>", "valuation": "<valuation with currency or null>", "lead": "<lead investor or null>", "investors": [""], "sources": [${offset + 1}]}]}
+Only rounds a search result supports, each with its source numbers. Return {"rounds": []} if there are none.`;
+        const gap = await leg("Funding analysis", askModel(gapPrompt, env));
+        for (const r of fromModel(gap?.rounds)) {
+          if (r.stage && !have.has(stageIndex(r)) && !rounds.some((x) => x.stage === r.stage)) rounds.push(r);
+        }
+      }
+      mark("gapCheck");
+    }
   } else {
     rounds = (apollo?.events || []).map((e) => ({
-      date: e.date, type: e.type, amount: e.amount, lead: null,
+      date: e.date, type: e.type, stage: stageOf(e.type), amount: e.amount, valuation: null, lead: null,
       investors: e.investors ? e.investors.split(/,\s*/) : [],
       sources: [{ label: "Apollo", url: e.url || null }],
     }));
   }
   rounds.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
+  // Total raised. Apollo's figure is sometimes just the latest round, so the
+  // largest of three dollar figures wins: Apollo, the sum of the rounds found,
+  // and a "to date" total stated in the press.
+  const parsed = rounds.map((r) => parseMoney(r.amount));
+  const priced = parsed.filter(Boolean);
+  const oneCurrency = priced.length && priced.every((p) => p.cur === priced[0].cur) ? priced[0].cur : null;
+  const sum = oneCurrency ? priced.reduce((n, p) => n + p.value, 0) : 0;
+  const stated = parseMoney(ai?.total_raised);
+  const candidates = [];
+  if (apollo?.totalFundingUsd) candidates.push({ value: apollo.totalFundingUsd, cur: "$", source: "Apollo" });
+  if (sum && (oneCurrency === "$" || !apollo?.totalFundingUsd)) {
+    candidates.push({ value: sum, cur: oneCurrency, source: "sum of the rounds below", atLeast: priced.length < rounds.length });
+  }
+  if (stated && (stated.cur === "$" || !candidates.length)) candidates.push({ value: stated.value, cur: stated.cur, source: "stated in the press" });
+  const best = candidates.sort((a, b) => b.value - a.value)[0] || null;
+  const total = best ? `${best.atLeast ? "At least " : ""}${formatMoney(best.value, best.cur)}` : null;
+
+  // Valuation: the model's latest figure if it is cited, else the newest round that carries one.
+  let valuation = null;
+  if (ai?.valuation?.amount && cited(ai.valuation.sources).length) {
+    valuation = { amount: ai.valuation.amount, date: ai.valuation.date || null, sources: cited(ai.valuation.sources) };
+  } else {
+    const r = rounds.find((x) => x.valuation);
+    if (r) valuation = { amount: r.valuation, date: r.date, sources: r.sources };
+  }
+
   // Founders: LinkedIn URLs are only kept when they really appear in a search
   // result, so a made-up profile link can never reach the panel.
   const linkedinUrls = results.map((r) => r.url).filter((u) => /linkedin\.com\/in\//i.test(u));
-  // A founder with no stated role is usually an investor director the model
-  // lifted from the Companies House list, so those are dropped.
-  const founders = (ai?.founders || []).filter((f) => f?.name && f?.title).map((f) => {
+  // A founder with no stated role is usually an investor director, so those are dropped.
+  const founders = (Array.isArray(ai?.founders) ? ai.founders : []).filter((f) => f?.name && f?.title).map((f) => {
     const slug = String(f.linkedin || "").match(/linkedin\.com\/in\/([^/?#]+)/i)?.[1]?.toLowerCase();
     const real = slug ? linkedinUrls.find((u) => u.toLowerCase().includes(`/in/${slug}`)) : null;
     return { name: f.name, title: f.title || null, linkedin: real || null };
   });
 
   // A director surname matching a founder found on the web confirms the
-  // Companies House match. An unconfirmed name-only match is shown as a maybe.
+  // Companies House match. An unconfirmed name-only match is shown as a maybe,
+  // and not at all when Apollo places the company outside the UK and Ireland.
   let companiesHouse = null;
   if (chRecord) {
     let { confidence, basis } = chRecord;
@@ -394,19 +571,22 @@ export async function lookup(rawDomain, env) {
       confidence = "confirmed";
       basis = "A director matches a founder";
     }
-    const p = chRecord.profile;
-    const a = p.registered_office_address || {};
-    companiesHouse = {
-      confidence, basis,
-      number: p.company_number,
-      name: p.company_name,
-      status: p.company_status,
-      incorporatedOn: p.date_of_creation || null,
-      registeredOffice: [a.locality, a.postal_code, a.country].filter(Boolean).join(", ") || null,
-      url: `https://find-and-update.company-information.service.gov.uk/company/${p.company_number}`,
-      directors: chDetail?.directors || [],
-      allotments: chDetail?.allotments || [],
-    };
+    const abroad = apollo?.country && !/united kingdom|ireland/i.test(apollo.country);
+    if (!(confidence === "unverified" && abroad)) {
+      const p = chRecord.profile;
+      const a = p.registered_office_address || {};
+      companiesHouse = {
+        confidence, basis,
+        number: p.company_number,
+        name: p.company_name,
+        status: p.company_status,
+        incorporatedOn: p.date_of_creation || null,
+        registeredOffice: [a.locality, a.postal_code, a.country].filter(Boolean).join(", ") || null,
+        url: `https://find-and-update.company-information.service.gov.uk/company/${p.company_number}`,
+        directors: chDetail?.directors || [],
+        allotments: chDetail?.allotments || [],
+      };
+    }
   }
   const chTrusted = companiesHouse && companiesHouse.confidence !== "unverified";
   if (!founders.length && chTrusted) {
@@ -427,12 +607,20 @@ export async function lookup(rawDomain, env) {
     raisedBasis = "No rounds found and no share allotments filed at Companies House since incorporation.";
   }
 
+  // Latest stage = the furthest equity stage reached, not simply the newest
+  // round (a grant after a seed does not make the company "grant stage").
+  const staged = rounds.filter((r) => r.stage);
+  const latestStage = staged.length
+    ? staged.reduce((a, b) => STAGE_ORDER.indexOf(b.stage.toLowerCase()) > STAGE_ORDER.indexOf(a.stage.toLowerCase()) ? b : a).stage
+    : null;
+
+  mark("total");
   return {
     ok: true,
     domain,
     name,
     summary: ai?.summary || site.description || apollo?.description || null,
-    location: apollo?.location || (chTrusted ? companiesHouse.registeredOffice : null),
+    location: location || (chTrusted ? companiesHouse.registeredOffice : null),
     foundedYear: apollo?.foundedYear || null,
     headcount: apollo?.headcount || null,
     linkedinCompany: apollo?.linkedin || site.linkedinCompany || null,
@@ -441,11 +629,14 @@ export async function lookup(rawDomain, env) {
     funding: {
       hasRaised,
       basis: raisedBasis,
-      total: apollo?.totalFundingUsd ? formatUsd(apollo.totalFundingUsd) : (ai?.total_raised || null),
-      totalSource: apollo?.totalFundingUsd ? "Apollo" : (ai?.total_raised ? "Web search" : null),
+      stage: latestStage,
+      total,
+      totalSource: best?.source || null,
+      valuation,
       rounds,
     },
     warnings,
+    timings,
     fetchedAt: new Date().toISOString(),
   };
 }

@@ -117,3 +117,14 @@ input {
   border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; font-size: 12px;
 }
 footer { color: var(--muted); font-size: 11px; padding: 0 2px 14px; }
+
+.ladder { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.step {
+  flex: 1 1 0; min-width: 78px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
+  border-top: 3px solid var(--accent);
+}
+.step-stage { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.step-amount { font-weight: 700; font-variant-numeric: tabular-nums; }
+h3.sub { margin-top: 14px; }
+.facts + p { margin-top: 8px; }

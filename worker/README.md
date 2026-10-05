@@ -4,14 +4,14 @@ Cloudflare Worker behind the SVV Lens Chrome side panel (`extension/svv-lens`).
 It holds the API keys, checks each person's access code, runs the lookup and
 remembers every company for 14 days.
 
-`GET /lookup?domain=example.com[&refresh=1]` with `Authorization: Bearer <access code>`.
+`GET /lookup?domain=example.com[&refresh=1][&title=<tab title>][&stream=1]` with `Authorization: Bearer <access code>`. With `stream=1` the quick facts arrive first as `{"partial": ...}`, then the full result, one JSON object per line.
 
 ## Sources, in order
 
 1. The company's own website: name, description, UK company number if quoted.
 2. Apollo organisation enrichment: location, funding events (1 credit).
 3. Companies House: incorporation, address, directors, SH01 share allotments (free).
-4. Three Google searches via Serper, read by Gemini 2.5 Flash through OpenRouter: rounds, lead investors, founders and LinkedIn URLs.
+4. Four Google searches via Serper, read by Gemini 2.5 Flash through OpenRouter: rounds, lead investors, valuation, founders and LinkedIn URLs. A targeted follow-up search runs when a lettered round is missing below the latest stage.
 
 About a third of a cent per new company plus one Apollo credit.
 

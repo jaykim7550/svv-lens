@@ -1,8 +1,11 @@
 /**
  * SVV Lens Worker: the private lookup service behind the Chrome side panel.
  *
- *   GET /lookup?domain=example.com[&refresh=1]
+ *   GET /lookup?domain=example.com[&refresh=1][&title=<tab title>][&stream=1]
  *   Authorization: Bearer <personal access code>
+ *
+ * With stream=1 the reply is newline-delimited JSON: first {"partial": {...}}
+ * with the quick facts (about half a second in), then the full result.
  *
  * Holds the API keys (never shipped in the extension), checks the caller's
  * access code against TEAM_TOKENS, and caches each company in KV for 14 days
@@ -11,7 +14,7 @@
 import { lookup, cleanDomain } from "./lookup.js";
 
 const CACHE_TTL_SECONDS = 14 * 24 * 60 * 60;
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -51,12 +54,37 @@ export default {
       if (cached) return json({ ...cached, cached: true });
     }
 
-    const result = await lookup(domain, env);
-    console.log(JSON.stringify({ user, domain, ok: result.ok, warnings: result.warnings?.length || 0 }));
-    // A lookup where sources were down is not worth remembering for 14 days.
-    if (result.ok && !result.warnings.length) {
-      ctx.waitUntil(env.CACHE.put(key, JSON.stringify(result), { expirationTtl: CACHE_TTL_SECONDS }));
+    const title = (url.searchParams.get("title") || "").slice(0, 200);
+    const run = async (onPartial) => {
+      const result = await lookup(domain, env, { title, onPartial });
+      console.log(JSON.stringify({ user, domain, ok: result.ok, warnings: result.warnings?.length || 0, ms: result.timings?.total }));
+      // A lookup where sources were down is not worth remembering for 14 days.
+      if (result.ok && !result.warnings.length) {
+        ctx.waitUntil(env.CACHE.put(key, JSON.stringify(result), { expirationTtl: CACHE_TTL_SECONDS }));
+      }
+      return { ...result, cached: false };
+    };
+
+    if (!url.searchParams.get("stream")) {
+      const result = await run();
+      return json(result, result.ok ? 200 : 422);
     }
-    return json({ ...result, cached: false }, result.ok ? 200 : 422);
+
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const encoder = new TextEncoder();
+    const send = (obj) => writer.write(encoder.encode(`${JSON.stringify(obj)}\n`));
+    ctx.waitUntil((async () => {
+      try {
+        await send(await run((partial) => send({ partial })));
+      } catch (err) {
+        await send({ ok: false, error: `The lookup failed (${err.message}). Try again in a moment.` });
+      } finally {
+        await writer.close();
+      }
+    })());
+    return new Response(readable, {
+      headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*" },
+    });
   },
 };
