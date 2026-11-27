@@ -1,0 +1,15 @@
+{
+  "name": "svv-lens",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:local": "node worker/test-local.js",
+    "dev": "cd worker && wrangler dev",
+    "deploy": "cd worker && wrangler deploy",
+    "tail": "cd worker && wrangler tail svv-company-lens"
+  },
+  "devDependencies": {
+    "dotenv": "^16.4.5",
+    "wrangler": "^4.0.0"
+  }
+}

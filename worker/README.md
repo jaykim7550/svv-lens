@@ -1,6 +1,6 @@
 # SVV Lens lookup service
 
-Cloudflare Worker behind the SVV Lens Chrome side panel (`extension/svv-lens`).
+Cloudflare Worker behind the SVV Lens Chrome side panel (`extension`).
 It holds the API keys, checks each person's access code, runs the lookup and
 remembers every company for 14 days.
 
@@ -18,7 +18,7 @@ About a third of a cent per new company plus one Apollo credit.
 ## Deploy (once)
 
 ```
-cd worker/company-lens
+cd worker
 npx wrangler login
 npx wrangler kv namespace create CACHE     # paste the id into wrangler.toml
 npx wrangler secret put APOLLO_API_KEY
@@ -29,7 +29,7 @@ npx wrangler secret put TEAM_TOKENS         # "jay:code1,barry:code2"
 npx wrangler deploy
 ```
 
-Then put the Worker address in `extension/svv-lens/config.js`.
+Then put the Worker address in `extension/config.js`.
 
 ## Add or remove a team member
 
@@ -38,6 +38,6 @@ a person's entry cuts off their access immediately.
 
 ## Test locally
 
-- `node worker/company-lens/test-local.js nexcade.ai` runs the lookup against real APIs using the repo `.env`.
+- `node worker/test-local.js nexcade.ai` runs the lookup against real APIs using `.env` at the repo root (see `.env.example`).
 - `npx wrangler dev` runs the whole service on localhost:8787 using `.dev.vars` (gitignored).
 - `npx wrangler tail svv-company-lens` shows who looked up what.

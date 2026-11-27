@@ -10,7 +10,7 @@ extension.
 1. On this page click the green **Code** button, then **Download ZIP**. Unzip it and put the folder somewhere it can stay (for example Documents). Do not delete it afterwards: Chrome runs the extension from that folder.
 2. In Chrome, open `chrome://extensions`.
 3. Switch on **Developer mode** (top right).
-4. Click **Load unpacked** and choose the unzipped folder (the one that contains `manifest.json`).
+4. Click **Load unpacked** and choose the `extension` folder inside the unzipped download (the one that contains `manifest.json`).
 5. Pin SVV Lens to the toolbar (puzzle icon, then the pin).
 6. Open any company website and click the SVV Lens icon. Paste your personal access code when asked. Jay sends each person their own code. Do not share it.
 
